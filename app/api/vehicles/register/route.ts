@@ -1,8 +1,8 @@
-// src/app/api/vehicles/route.ts
+// app/api/vehicles/register/route.ts
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db';
 import { vehicles, qrTags, users } from '@/db/schema';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { getSession } from '@/lib/auth';
 import { getAllowedVehicleLimit } from '@/lib/plans';
 import crypto from 'crypto';
@@ -15,11 +15,18 @@ export async function POST(req: NextRequest) {
     }
 
     const { plateNumber, makeModel, emergencyContact } = await req.json();
-    if (!plateNumber) {
-      return NextResponse.json({ error: 'License plate number is required.' }, { status: 400 });
+    const normalizedPlate = String(plateNumber || '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '');
+
+    if (!normalizedPlate) {
+      return NextResponse.json(
+        { error: 'License plate number is required.' },
+        { status: 400 }
+      );
     }
 
-    // 1. Verify user has an active paid plan & hasn't exceeded their vehicle limit (1 / 3 / 30)
+    // 1. Verify user has an active paid plan & hasn't exceeded their vehicle limit (1 / 3 / 10)
     const [currentUser] = await db
       .select({ plan: users.plan, planExpiresAt: users.planExpiresAt })
       .from(users)
@@ -52,17 +59,18 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 2. Check duplicate plate number across platform
-    const normalizedPlate = plateNumber.toUpperCase().replace(/\s+/g, '');
-
+    // 2. Check duplicate plate number across platform (ignoring spaces/hyphens)
     const existing = await db
-      .select()
+      .select({ id: vehicles.id })
       .from(vehicles)
-      .where(eq(vehicles.plateNumber, normalizedPlate))
+      .where(sql`UPPER(REGEXP_REPLACE(${vehicles.plateNumber}, '[^A-Za-z0-9]', '', 'g')) = ${normalizedPlate}`)
       .limit(1);
 
     if (existing.length > 0) {
-      return NextResponse.json({ error: 'Vehicle plate is already registered.' }, { status: 409 });
+      return NextResponse.json(
+        { error: 'Vehicle plate is already registered.' },
+        { status: 409 }
+      );
     }
 
     // 3. Create vehicle & generate unique QR tag
@@ -71,8 +79,8 @@ export async function POST(req: NextRequest) {
       .values({
         userId: session.userId,
         plateNumber: normalizedPlate,
-        makeModel: makeModel || null,
-        emergencyContact: emergencyContact || null,
+        makeModel: makeModel?.trim() || null,
+        emergencyContact: emergencyContact?.trim() || null,
       })
       .returning();
 
@@ -84,10 +92,15 @@ export async function POST(req: NextRequest) {
       isEnabled: true,
     });
 
-    return NextResponse.json({ success: true });
+    return NextResponse.json({
+      success: true,
+      vehicle: newVehicle,
+      tagSlug: publicSlug,
+    });
   } catch (error: any) {
+    console.error('[REGISTER VEHICLE ERROR]', error);
     return NextResponse.json(
-      { error: error.message || 'Failed to register vehicle' },
+      { error: error?.message || 'Failed to register vehicle' },
       { status: 500 }
     );
   }

@@ -591,7 +591,7 @@ export default function DashboardPage() {
     e.preventDefault();
     setIsSubmitting(true);
     try {
-      const res = await fetch('/api/vehicles/register', {
+      const res = await fetch('/api/vehicles', {
         method: 'POST',
         credentials: 'include',
         headers: {
