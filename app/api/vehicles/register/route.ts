@@ -1,10 +1,10 @@
 // app/api/vehicles/register/route.ts
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db';
-import { vehicles, qrTags, users } from '@/db/schema';
-import { eq, sql } from 'drizzle-orm';
+import { vehicles, qrTags, users, payments } from '@/db/schema';
+import { eq, sql, and, desc } from 'drizzle-orm';
 import { getSession } from '@/lib/auth';
-import { getAllowedVehicleLimit } from '@/lib/plans';
+import { getAllowedVehicleLimit, PlanType } from '@/lib/plans';
 import crypto from 'crypto';
 
 export async function POST(req: NextRequest) {
@@ -26,14 +26,60 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 1. Verify user has an active paid plan & hasn't exceeded their vehicle limit (1 / 3 / 10)
+    // 1. Fetch user plan from DB
     const [currentUser] = await db
-      .select({ plan: users.plan, planExpiresAt: users.planExpiresAt })
+      .select({
+        id: users.id,
+        phone: users.phone,
+        plan: users.plan,
+        planExpiresAt: users.planExpiresAt,
+      })
       .from(users)
       .where(eq(users.id, session.userId))
       .limit(1);
 
-    const maxAllowed = getAllowedVehicleLimit(currentUser || {});
+    const normalizedPlan = (currentUser?.plan || 'NONE').trim().toUpperCase();
+    let maxAllowed = getAllowedVehicleLimit({
+      plan: normalizedPlan,
+      planExpiresAt: currentUser?.planExpiresAt,
+    });
+
+    // Self-heal: if user row still shows NONE/BASIC_199, check latest PAID order in payments table
+    if (maxAllowed <= 1) {
+      const [latestPaid] = await db
+        .select()
+        .from(payments)
+        .where(and(eq(payments.userId, session.userId), eq(payments.status, 'PAID')))
+        .orderBy(desc(payments.createdAt))
+        .limit(1);
+
+      if (latestPaid) {
+        const paidPlan = (latestPaid.planType || '').trim().toUpperCase() as PlanType;
+        const paidLimit = getAllowedVehicleLimit({
+          plan: paidPlan,
+          planExpiresAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
+        });
+        if (paidLimit > maxAllowed) {
+          maxAllowed = paidLimit;
+        }
+      }
+    }
+
+    const userVehicles = await db
+      .select({ id: vehicles.id })
+      .from(vehicles)
+      .where(eq(vehicles.userId, session.userId));
+
+    console.log('[VEHICLE REGISTER DEBUG]', {
+      sessionUserId: session.userId,
+      sessionPhone: session.phone,
+      dbUserId: currentUser?.id,
+      dbPlan: currentUser?.plan,
+      dbPlanExpiresAt: currentUser?.planExpiresAt,
+      maxAllowed,
+      existingVehiclesCount: userVehicles.length,
+    });
+
     if (maxAllowed === 0) {
       return NextResponse.json(
         {
@@ -43,11 +89,6 @@ export async function POST(req: NextRequest) {
         { status: 403 }
       );
     }
-
-    const userVehicles = await db
-      .select({ id: vehicles.id })
-      .from(vehicles)
-      .where(eq(vehicles.userId, session.userId));
 
     if (userVehicles.length >= maxAllowed) {
       return NextResponse.json(
@@ -63,7 +104,9 @@ export async function POST(req: NextRequest) {
     const existing = await db
       .select({ id: vehicles.id })
       .from(vehicles)
-      .where(sql`UPPER(REGEXP_REPLACE(${vehicles.plateNumber}, '[^A-Za-z0-9]', '', 'g')) = ${normalizedPlate}`)
+      .where(
+        sql`UPPER(REGEXP_REPLACE(${vehicles.plateNumber}, '[^A-Za-z0-9]', '', 'g')) = ${normalizedPlate}`
+      )
       .limit(1);
 
     if (existing.length > 0) {

@@ -579,8 +579,28 @@ export default function DashboardPage() {
     }
   }
 
-  function handleOpenAddVehicle() {
+  async function handleOpenAddVehicle() {
     if (!userInfo?.isPlanActive || vehiclesList.length >= (userInfo?.maxVehicles || 0)) {
+      try {
+        const res = await fetch(`/api/owner/vehicles?t=${Date.now()}`, {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: getAuthHeaders(),
+        });
+        const fresh = await res.json();
+        if (fresh?.success && fresh?.user) {
+          setUserInfo(fresh.user);
+          setVehiclesList(fresh.vehicles || []);
+          if (
+            fresh.user.isPlanActive &&
+            (fresh.vehicles?.length || 0) < (fresh.user.maxVehicles || 0)
+          ) {
+            setShowAddModal(true);
+            return;
+          }
+        }
+      } catch {}
+
       router.push('/upgrade');
       return;
     }
@@ -591,7 +611,7 @@ export default function DashboardPage() {
     e.preventDefault();
     setIsSubmitting(true);
     try {
-      const res = await fetch('/api/vehicles', {
+      const res = await fetch('/api/vehicles/register', {
         method: 'POST',
         credentials: 'include',
         headers: {
