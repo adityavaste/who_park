@@ -103,6 +103,19 @@ export default function UpgradePage() {
               razorpay_order_id: response.razorpay_order_id,
               razorpay_payment_id: response.razorpay_payment_id,
               razorpay_signature: response.razorpay_signature,
+              planType: selectedPlan,
+              shipping:
+                selectedPlan === 'PLUS_299'
+                  ? {
+                      plateNumber,
+                      recipientName,
+                      recipientPhone,
+                      addressLine,
+                      city,
+                      state: stateName,
+                      pincode,
+                    }
+                  : null,
             }),
           });
 
