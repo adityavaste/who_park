@@ -1,4 +1,4 @@
-// src/app/api/owner/vehicles/route.ts
+// app/api/owner/vehicles/route.ts
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { db } from '@/db';
@@ -26,10 +26,13 @@ export async function GET() {
         tagId: qrTags.id,
       })
       .from(vehicles)
-      .innerJoin(qrTags, eq(vehicles.id, qrTags.vehicleId))
+      .leftJoin(qrTags, eq(vehicles.id, qrTags.vehicleId))
       .where(eq(vehicles.userId, session.userId));
 
-    const tagIds = userVehicles.map((v) => v.tagId);
+    const tagIds = userVehicles
+      .map((v) => v.tagId)
+      .filter((id): id is string => Boolean(id));
+
     let alerts: any[] = [];
 
     if (tagIds.length > 0) {
