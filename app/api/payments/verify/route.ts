@@ -11,7 +11,13 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = await req.json();
+    const {
+      razorpay_order_id,
+      razorpay_payment_id,
+      razorpay_signature,
+      planType,
+      shipping,
+    } = await req.json();
 
     const secret = process.env.RAZORPAY_KEY_SECRET || '';
     const expectedSignature = crypto
@@ -27,6 +33,33 @@ export async function POST(req: NextRequest) {
     }
 
     const result = await activatePaidOrder(razorpay_order_id, razorpay_payment_id);
+
+    // Sync physical sticker delivery details to Google Sheet for PLUS_299 orders
+    const webhookUrl = process.env.GOOGLE_SHEETS_ORDER_WEBHOOK_URL;
+    if (webhookUrl && (planType === 'PLUS_299' || result.plan === 'PLUS_299') && shipping) {
+      try {
+        await fetch(webhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            orderId: razorpay_order_id,
+            paymentId: razorpay_payment_id,
+            
+            plan: 'WHO PARK Plus + Sticker',
+            amount: 299,
+            vehiclePlate: shipping.plateNumber || '',
+            receiverName: shipping.recipientName || '',
+            mobileNumber: shipping.recipientPhone || '',
+            pincode: shipping.pincode || '',
+            address: shipping.addressLine || '',
+            city: shipping.city || '',
+            state: shipping.state || '',
+          }),
+        });
+      } catch (sheetErr) {
+        console.error('[GOOGLE SHEETS SYNC ERROR]', sheetErr);
+      }
+    }
 
     return NextResponse.json({
       success: true,
