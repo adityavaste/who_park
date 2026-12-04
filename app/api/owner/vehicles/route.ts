@@ -2,8 +2,8 @@
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { db } from '@/db';
-import { vehicles, qrTags, alertLogs, users } from '@/db/schema';
-import { eq, desc, inArray, and, gte } from 'drizzle-orm';
+import { vehicles, qrTags, alertLogs, users, vehicleMembers } from '@/db/schema';
+import { eq, desc, inArray, and, gte, or, sql } from 'drizzle-orm';
 import { getSession } from '@/lib/auth';
 import { getAllowedVehicleLimit, isPlanActive } from '@/lib/plans';
 
@@ -14,20 +14,65 @@ export async function GET() {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const [user] = await db.select().from(users).where(eq(users.id, session.userId)).limit(1);
+    const [user] = await db
+      .select()
+      .from(users)
+      .where(eq(users.id, session.userId))
+      .limit(1);
 
-    const userVehicles = await db
+    const userEmail = user?.email?.trim().toLowerCase() || '';
+
+    // Auto-link any pending sticker assigned to this Google email ID
+    if (userEmail) {
+      await db
+        .update(vehicleMembers)
+        .set({ memberUserId: session.userId })
+        .where(sql`LOWER(${vehicleMembers.memberEmail}) = ${userEmail}`);
+    }
+
+    const rows = await db
       .select({
         id: vehicles.id,
+        ownerId: vehicles.userId,
         plateNumber: vehicles.plateNumber,
         makeModel: vehicles.makeModel,
         emergencyContact: vehicles.emergencyContact,
         tagSlug: qrTags.publicSlug,
         tagId: qrTags.id,
+        sharedWithEmail: vehicleMembers.memberEmail,
+        notifyOwnerToo: vehicleMembers.notifyOwnerToo,
       })
       .from(vehicles)
       .leftJoin(qrTags, eq(vehicles.id, qrTags.vehicleId))
-      .where(eq(vehicles.userId, session.userId));
+      .leftJoin(vehicleMembers, eq(vehicles.id, vehicleMembers.vehicleId))
+      .where(
+        or(
+          eq(vehicles.userId, session.userId),
+          eq(vehicleMembers.memberUserId, session.userId),
+          ...(userEmail ? [sql`LOWER(${vehicleMembers.memberEmail}) = ${userEmail}`] : [])
+        )
+      );
+
+    // Deduplicate vehicles and attach ownership / sharing metadata
+    const vehicleMap = new Map<string, any>();
+    for (const r of rows) {
+      if (!vehicleMap.has(r.id)) {
+        vehicleMap.set(r.id, {
+          id: r.id,
+          plateNumber: r.plateNumber,
+          makeModel: r.makeModel,
+          emergencyContact: r.emergencyContact,
+          tagSlug: r.tagSlug,
+          tagId: r.tagId,
+          isOwner: r.ownerId === session.userId,
+          sharedWithEmail: r.sharedWithEmail || null,
+          notifyOwnerToo: r.notifyOwnerToo ?? false,
+        });
+      }
+    }
+
+    const userVehicles = Array.from(vehicleMap.values());
+    const ownedCount = userVehicles.filter((v) => v.isOwner).length;
 
     const tagIds = userVehicles
       .map((v) => v.tagId)
@@ -68,11 +113,13 @@ export async function GET() {
       success: true,
       user: {
         phone: session.phone,
+        email: user?.email || null,
         fullName: user?.fullName || null,
         plan: user?.plan || 'NONE',
         planExpiresAt: user?.planExpiresAt || null,
         isPlanActive: activePlan,
         maxVehicles,
+        ownedVehiclesCount: ownedCount,
       },
       vehicles: userVehicles,
       alerts,

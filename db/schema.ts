@@ -97,3 +97,17 @@ export const stickerOrders = pgTable('sticker_orders', {
   trackingNumber: varchar('tracking_number', { length: 100 }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 });
+
+// db/schema.ts
+export const vehicleMembers = pgTable('vehicle_members', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  vehicleId: uuid('vehicle_id')
+    .references(() => vehicles.id, { onDelete: 'cascade' })
+    .notNull(),
+  memberEmail: varchar('member_email', { length: 255 }).notNull(),
+  memberUserId: uuid('member_user_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  notifyOwnerToo: boolean('notify_owner_too').default(false).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
+});

@@ -1,8 +1,8 @@
-// src/app/api/alerts/reply/route.ts
+// app/api/alerts/reply/route.ts
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db';
-import { alertLogs, qrTags, vehicles } from '@/db/schema';
-import { eq, and } from 'drizzle-orm';
+import { alertLogs, qrTags, vehicles, vehicleMembers, users } from '@/db/schema';
+import { eq, and, or, sql } from 'drizzle-orm';
 import { getSession } from '@/lib/auth';
 
 export async function POST(req: NextRequest) {
@@ -14,19 +14,40 @@ export async function POST(req: NextRequest) {
 
     const { alertId, replyMessage } = await req.json();
     if (!alertId || !replyMessage) {
-      return NextResponse.json({ error: 'Alert ID and reply message are required.' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'Alert ID and reply message are required.' },
+        { status: 400 }
+      );
     }
 
-    // Verify the alert belongs to a vehicle owned by the logged-in user
-    const ownedAlert = await db
+    const [currentUser] = await db
+      .select({ email: users.email })
+      .from(users)
+      .where(eq(users.id, session.userId))
+      .limit(1);
+
+    const userEmail = currentUser?.email?.trim().toLowerCase() || '';
+
+    // Allow either the root vehicle owner OR the assigned family driver (by userId or Google email) to reply
+    const authorizedAlert = await db
       .select({ id: alertLogs.id })
       .from(alertLogs)
       .innerJoin(qrTags, eq(alertLogs.tagId, qrTags.id))
       .innerJoin(vehicles, eq(qrTags.vehicleId, vehicles.id))
-      .where(and(eq(alertLogs.id, alertId), eq(vehicles.userId, session.userId)))
+      .leftJoin(vehicleMembers, eq(vehicles.id, vehicleMembers.vehicleId))
+      .where(
+        and(
+          eq(alertLogs.id, alertId),
+          or(
+            eq(vehicles.userId, session.userId),
+            eq(vehicleMembers.memberUserId, session.userId),
+            ...(userEmail ? [sql`LOWER(${vehicleMembers.memberEmail}) = ${userEmail}`] : [])
+          )
+        )
+      )
       .limit(1);
 
-    if (!ownedAlert.length) {
+    if (!authorizedAlert.length) {
       return NextResponse.json({ error: 'Alert not found.' }, { status: 404 });
     }
 

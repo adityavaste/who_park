@@ -27,6 +27,9 @@ interface VehicleItem {
   emergencyContact: string | null;
   tagSlug: string;
   tagId: string;
+  isOwner?: boolean;
+  sharedWithEmail?: string | null;
+  notifyOwnerToo?: boolean;
 }
 
 interface AlertItem {
@@ -47,11 +50,13 @@ interface IncomingCallItem {
 
 interface UserProfileInfo {
   phone: string;
+  email?: string | null;
   fullName: string | null;
   plan?: string;
   planExpiresAt?: string | null;
   isPlanActive?: boolean;
   maxVehicles?: number;
+  ownedVehiclesCount?: number;
 }
 
 const QUICK_REPLIES = [
@@ -76,6 +81,12 @@ export default function DashboardPage() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [userInfo, setUserInfo] = useState<UserProfileInfo | null>(null);
+
+  // Family / Driver Email Sharing States
+  const [shareVehicle, setShareVehicle] = useState<VehicleItem | null>(null);
+  const [shareEmail, setShareEmail] = useState('');
+  const [notifyOwnerToo, setNotifyOwnerToo] = useState(false);
+  const [savingShare, setSavingShare] = useState(false);
 
   // Anonymous WebRTC Call States & Refs
   const [incomingCall, setIncomingCall] = useState<IncomingCallItem | null>(null);
@@ -480,7 +491,7 @@ export default function DashboardPage() {
           .catch(() => {});
       }
 
-      // 2. Fetch owner vehicles & alerts
+      // 2. Fetch owner & shared vehicles & alerts
       const res = await fetch(`/api/owner/vehicles?t=${Date.now()}`, {
         credentials: 'include',
         cache: 'no-store',
@@ -580,7 +591,11 @@ export default function DashboardPage() {
   }
 
   async function handleOpenAddVehicle() {
-    if (!userInfo?.isPlanActive || vehiclesList.length >= (userInfo?.maxVehicles || 0)) {
+    const currentOwnedCount =
+      userInfo?.ownedVehiclesCount ??
+      vehiclesList.filter((v) => v.isOwner !== false).length;
+
+    if (!userInfo?.isPlanActive || currentOwnedCount >= (userInfo?.maxVehicles || 0)) {
       try {
         const res = await fetch(`/api/owner/vehicles?t=${Date.now()}`, {
           credentials: 'include',
@@ -591,10 +606,10 @@ export default function DashboardPage() {
         if (fresh?.success && fresh?.user) {
           setUserInfo(fresh.user);
           setVehiclesList(fresh.vehicles || []);
-          if (
-            fresh.user.isPlanActive &&
-            (fresh.vehicles?.length || 0) < (fresh.user.maxVehicles || 0)
-          ) {
+          const freshOwned =
+            fresh.user.ownedVehiclesCount ??
+            (fresh.vehicles || []).filter((v: VehicleItem) => v.isOwner !== false).length;
+          if (fresh.user.isPlanActive && freshOwned < (fresh.user.maxVehicles || 0)) {
             setShowAddModal(true);
             return;
           }
@@ -644,6 +659,51 @@ export default function DashboardPage() {
     }
   }
 
+  async function handleSaveShare(e: React.FormEvent) {
+    e.preventDefault();
+    if (!shareVehicle) return;
+    setSavingShare(true);
+    try {
+      const res = await fetch(`/api/vehicles/${shareVehicle.id}/share`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders(),
+        },
+        body: JSON.stringify({
+          memberEmail: shareEmail,
+          notifyOwnerToo,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || 'Could not assign email to sticker');
+      } else {
+        setShareVehicle(null);
+        setShareEmail('');
+        loadDashboardData(false);
+      }
+    } catch (err: any) {
+      alert(err?.message || 'Error assigning driver');
+    } finally {
+      setSavingShare(false);
+    }
+  }
+
+  async function handleRemoveShare(vehicleId: string) {
+    try {
+      await fetch(`/api/vehicles/${vehicleId}/share`, {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: getAuthHeaders(),
+      });
+      loadDashboardData(false);
+    } catch (err: any) {
+      alert(err?.message || 'Could not remove assigned driver');
+    }
+  }
+
   if (loading) {
     return (
       <main className="min-h-screen bg-[#FFFDF2] flex items-center justify-center p-4">
@@ -654,6 +714,11 @@ export default function DashboardPage() {
       </main>
     );
   }
+
+  const ownedCount =
+    userInfo?.ownedVehiclesCount ??
+    vehiclesList.filter((v) => v.isOwner !== false).length;
+  const hasSharedOnlyVehicles = !userInfo?.isPlanActive && vehiclesList.length > 0;
 
   return (
     <main
@@ -755,17 +820,23 @@ export default function DashboardPage() {
           <div>
             <div className="flex items-center gap-2">
               <span className="bg-yellow-300 border-2 border-neutral-950 px-2.5 py-0.5 rounded-full text-[11px] font-black uppercase">
-                {userInfo?.isPlanActive ? `✅ ${userInfo.plan} ACTIVE` : '⚠️ NO ACTIVE PLAN'}
+                {userInfo?.isPlanActive
+                  ? `✅ ${userInfo.plan} ACTIVE`
+                  : hasSharedOnlyVehicles
+                  ? '👨‍👩‍👧 FAMILY / SHARED STICKER ACTIVE'
+                  : '⚠️ NO ACTIVE PLAN'}
               </span>
               {userInfo?.isPlanActive && (
                 <span className="text-xs font-black text-stone-600">
-                  ({vehiclesList.length} / {userInfo.maxVehicles} Vehicles Used)
+                  ({ownedCount} / {userInfo.maxVehicles} Vehicles Used)
                 </span>
               )}
             </div>
             <p className="text-xs font-bold text-stone-600 mt-1">
               {userInfo?.isPlanActive && userInfo?.planExpiresAt
                 ? `Valid until ${new Date(userInfo.planExpiresAt).toLocaleDateString('en-IN')} • Renew anytime without changing your sticker`
+                : hasSharedOnlyVehicles
+                ? 'You are receiving live alerts & calls for a shared family vehicle sticker.'
                 : 'Activate a 1-year plan (₹199 / ₹299 / ₹999) to register your vehicle & receive live alerts.'}
             </p>
           </div>
@@ -774,19 +845,23 @@ export default function DashboardPage() {
             href="/upgrade"
             className="bg-yellow-400 hover:bg-yellow-300 border-2 border-neutral-950 font-black text-xs px-4 py-2.5 rounded-xl shadow-[3px_3px_0px_#0a0a0a] transition"
           >
-            {userInfo?.isPlanActive ? '⚡ Upgrade / Renew Plan' : '🚀 Activate Plan →'}
+            {userInfo?.isPlanActive
+              ? '⚡ Upgrade / Renew Plan'
+              : hasSharedOnlyVehicles
+              ? '➕ Get Own Plan'
+              : '🚀 Activate Plan →'}
           </Link>
         </div>
 
         {/* Driver Profile & Quick Stats Card */}
         <header className="bg-white border-2 border-neutral-950 p-5 sm:p-6 rounded-3xl shadow-[6px_6px_0px_#0a0a0a] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2 mb-1.5">
+            <div className="flex items-center gap-2 mb-1.5 flex-wrap">
               <span className="bg-yellow-400 border border-neutral-950 text-[11px] font-bold px-2.5 py-0.5 rounded-full">
                 Owner Garage
               </span>
               <span className="text-xs font-mono font-bold text-neutral-500">
-                {userInfo?.phone}
+                {userInfo?.email || userInfo?.phone}
               </span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-neutral-950">
@@ -842,7 +917,7 @@ export default function DashboardPage() {
                     <div className="flex items-center justify-between mb-3">
                       <span className="inline-flex items-center gap-1.5 bg-yellow-300 text-neutral-950 text-[11px] font-bold px-2.5 py-0.5 rounded-full border border-neutral-950">
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
-                        Active Sticker
+                        {veh.isOwner === false ? 'Shared Sticker' : 'Active Sticker'}
                       </span>
                       <span className="font-mono text-xs font-bold text-neutral-500">
                         /{veh.tagSlug}
@@ -858,7 +933,7 @@ export default function DashboardPage() {
                           {veh.makeModel || 'Registered Vehicle'}
                         </p>
                         <p className="text-[11px] text-neutral-500 mt-2">
-                          Scan to alert owner privately
+                          Scan to alert privately
                         </p>
                       </div>
 
@@ -870,6 +945,48 @@ export default function DashboardPage() {
                         />
                       </div>
                     </div>
+
+                    {/* Family / Driver Email Assignment Strip (Root Owner Only) */}
+                    {veh.isOwner !== false && (
+                      <div className="mt-3 bg-yellow-50 border border-neutral-950 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+                        <div className="text-[11px] truncate">
+                          {veh.sharedWithEmail ? (
+                            <span className="font-bold text-neutral-950">
+                              📲 Alerts → <strong>{veh.sharedWithEmail}</strong>
+                              {veh.notifyOwnerToo ? ' + You' : ''}
+                            </span>
+                          ) : (
+                            <span className="text-neutral-600 font-medium">
+                              Alerts ring only your account
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShareVehicle(veh);
+                              setShareEmail(veh.sharedWithEmail || '');
+                              setNotifyOwnerToo(veh.notifyOwnerToo ?? false);
+                            }}
+                            className="bg-white hover:bg-yellow-200 border border-neutral-950 font-bold text-[11px] px-2.5 py-1 rounded-lg transition"
+                          >
+                            {veh.sharedWithEmail ? 'Edit' : '+ Assign Email'}
+                          </button>
+                          {veh.sharedWithEmail && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveShare(veh.id)}
+                              className="text-[11px] font-bold text-rose-600 hover:text-rose-800 px-1"
+                              title="Remove assigned email"
+                            >
+                              ✕
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <div className="mt-4 flex items-center gap-2.5">
@@ -1033,6 +1150,68 @@ export default function DashboardPage() {
             >
               Stop Ring Only
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Assign Family / Driver Google Email Modal */}
+      {shareVehicle && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 border-2 border-neutral-950 shadow-[8px_8px_0px_#0a0a0a]">
+            <div className="flex items-center justify-between mb-1">
+              <h3 className="text-xl font-black text-neutral-950">
+                Assign Sticker ({shareVehicle.plateNumber})
+              </h3>
+              <span className="w-9 h-9 rounded-xl bg-yellow-400 border-2 border-neutral-950 flex items-center justify-center text-lg">
+                📧
+              </span>
+            </div>
+            <p className="text-xs text-neutral-600 font-medium mt-1 mb-4">
+              Enter the Google email ID used to sign in on that mobile. They will receive live alerts & calls for this sticker without needing a separate plan.
+            </p>
+
+            <form onSubmit={handleSaveShare} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  Driver Google Email ID *
+                </label>
+                <input
+                  type="email"
+                  required
+                  placeholder="familymember@gmail.com"
+                  value={shareEmail}
+                  onChange={(e) => setShareEmail(e.target.value)}
+                  className="w-full bg-white text-neutral-950 placeholder:text-neutral-400 border-2 border-neutral-950 rounded-xl px-3.5 py-2.5 text-sm font-bold focus:outline-none focus:bg-yellow-50"
+                />
+              </div>
+
+              <label className="flex items-center gap-2.5 text-xs font-bold text-neutral-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={notifyOwnerToo}
+                  onChange={(e) => setNotifyOwnerToo(e.target.checked)}
+                  className="w-4 h-4 accent-yellow-400"
+                />
+                Also ring my phone when this sticker is scanned
+              </label>
+
+              <div className="pt-2 flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShareVehicle(null)}
+                  className="flex-1 bg-white hover:bg-neutral-100 text-neutral-950 font-bold py-3 rounded-xl border-2 border-neutral-950 text-sm transition"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingShare}
+                  className="flex-1 bg-yellow-400 hover:bg-yellow-300 text-neutral-950 font-black py-3 rounded-xl border-2 border-neutral-950 shadow-[3px_3px_0px_#0a0a0a] text-sm transition disabled:opacity-50"
+                >
+                  {savingShare ? 'Saving...' : 'Save Email'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

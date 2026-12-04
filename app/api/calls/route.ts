@@ -1,11 +1,12 @@
 // app/api/calls/route.ts
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db';
-import { callSessions, qrTags, users, vehicles } from '@/db/schema';
-import { eq, and, gt, desc } from 'drizzle-orm';
+import { callSessions, qrTags, users, vehicles, vehicleMembers } from '@/db/schema';
+import { eq, and, gt, desc, or, isNull, sql } from 'drizzle-orm';
 import { getSession } from '@/lib/auth';
 import { sendPushToOwner } from '@/lib/sendPush';
 import { isPlanActive } from '@/lib/plans';
+import { getRecipientUserIdsForVehicle } from '@/lib/vehicleRecipients';
 
 // POST: Scanner initiates an anonymous WebRTC call (stores SDP Offer & sends background push)
 export async function POST(req: NextRequest) {
@@ -20,6 +21,7 @@ export async function POST(req: NextRequest) {
       .select({
         tagId: qrTags.id,
         isEnabled: qrTags.isEnabled,
+        vehicleId: vehicles.id,
         plateNumber: vehicles.plateNumber,
         ownerUserId: vehicles.userId,
         ownerPlan: users.plan,
@@ -59,12 +61,18 @@ export async function POST(req: NextRequest) {
       })
       .returning({ id: callSessions.id });
 
-    // Wake up owner's phone via Background Web Push so they can tap & answer
-    await sendPushToOwner(record.ownerUserId, {
-      title: `📞 INCOMING ANONYMOUS CALL (${record.plateNumber})`,
-      body: 'Someone scanned your QR sticker and is calling you. Tap to answer now!',
-      url: '/dashboard',
-    });
+    // Wake up assigned driver's phone (and owner's phone if notifyOwnerToo is enabled)
+    const recipientUserIds = await getRecipientUserIdsForVehicle(record.vehicleId);
+
+    await Promise.all(
+      recipientUserIds.map((uid) =>
+        sendPushToOwner(uid, {
+          title: `📞 INCOMING ANONYMOUS CALL (${record.plateNumber})`,
+          body: 'Someone scanned your QR sticker and is calling you. Tap to answer now!',
+          url: '/dashboard',
+        })
+      )
+    );
 
     return NextResponse.json({ success: true, callId: createdCall.id });
   } catch (error: any) {
@@ -73,7 +81,7 @@ export async function POST(req: NextRequest) {
   }
 }
 
-// GET: Owner dashboard checks for active RINGING calls (within last 60 seconds)
+// GET: Owner or assigned family driver dashboard checks for active RINGING calls (within last 60 seconds)
 export async function GET() {
   try {
     const session = await getSession();
@@ -81,6 +89,13 @@ export async function GET() {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
+    const [currentUser] = await db
+      .select({ email: users.email })
+      .from(users)
+      .where(eq(users.id, session.userId))
+      .limit(1);
+
+    const userEmail = currentUser?.email?.trim().toLowerCase() || '';
     const sixtySecondsAgo = new Date(Date.now() - 60 * 1000);
 
     const activeCalls = await db
@@ -95,11 +110,19 @@ export async function GET() {
       .from(callSessions)
       .innerJoin(qrTags, eq(callSessions.tagId, qrTags.id))
       .innerJoin(vehicles, eq(qrTags.vehicleId, vehicles.id))
+      .leftJoin(vehicleMembers, eq(vehicles.id, vehicleMembers.vehicleId))
       .where(
         and(
-          eq(vehicles.userId, session.userId),
           eq(callSessions.status, 'RINGING'),
-          gt(callSessions.createdAt, sixtySecondsAgo)
+          gt(callSessions.createdAt, sixtySecondsAgo),
+          or(
+            eq(vehicleMembers.memberUserId, session.userId),
+            ...(userEmail ? [sql`LOWER(${vehicleMembers.memberEmail}) = ${userEmail}`] : []),
+            and(
+              eq(vehicles.userId, session.userId),
+              or(isNull(vehicleMembers.id), eq(vehicleMembers.notifyOwnerToo, true))
+            )
+          )
         )
       )
       .orderBy(desc(callSessions.createdAt))
